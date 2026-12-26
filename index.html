@@ -1,0 +1,690 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Monster Guide</title>
+
+<style>
+*{box-sizing:border-box}
+
+html,body{
+  margin:0;
+  width:100%;
+  height:100%;
+  overflow:hidden;
+  background:#000;
+  color:white;
+  font-family:-apple-system,BlinkMacSystemFont,sans-serif;
+  touch-action:none;
+}
+
+#home{
+  width:100%;
+  height:100%;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+}
+
+button{
+  color:white;
+  background:#292929;
+  border:1px solid #555;
+  border-radius:7px;
+  padding:10px 12px;
+  font-size:14px;
+}
+
+button:disabled{opacity:.35}
+
+#choose{
+  padding:16px 24px;
+  font-size:17px;
+}
+
+#app{
+  display:none;
+  position:fixed;
+  inset:0;
+  overflow:hidden;
+}
+
+#photo{
+  position:absolute;
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  object-position:center;
+}
+
+canvas{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  touch-action:none;
+}
+
+#change{
+  position:absolute;
+  right:12px;
+  top:calc(env(safe-area-inset-top) + 10px);
+  z-index:3;
+}
+
+#panel{
+  position:absolute;
+  bottom:0;
+  left:0;
+  width:100%;
+  padding:9px 7px calc(env(safe-area-inset-bottom) + 8px);
+  background:rgba(15,15,15,.78);
+  z-index:4;
+}
+
+#toprow{
+  display:flex;
+  justify-content:center;
+  margin-bottom:8px;
+}
+
+#bottomrow{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:4px;
+  width:100%;
+}
+
+#bottomrow button{
+  padding:9px 8px;
+  min-width:34px;
+}
+
+.value{
+  font-size:14px;
+  min-width:62px;
+  text-align:center;
+  white-space:nowrap;
+}
+
+#count{
+  min-width:28px;
+}
+
+#toggle{
+  font-size:12px;
+  white-space:nowrap;
+}
+
+input[type=number]{
+  width:43px;
+  background:#222;
+  color:white;
+  border:1px solid #666;
+  border-radius:5px;
+  text-align:center;
+  font-size:15px;
+  padding:7px 2px;
+}
+
+#movePad{
+  position:absolute;
+  left:12px;
+  bottom:45px;
+  z-index:5;
+  display:grid;
+  grid-template-columns:42px 42px 42px;
+  grid-template-rows:42px 42px 42px;
+  gap:3px;
+}
+
+#movePad button{
+  padding:0;
+  font-size:20px;
+  background:rgba(30,30,30,.78);
+  border:1px solid rgba(255,255,255,.4);
+  border-radius:8px;
+  touch-action:none;
+}
+
+#up{grid-column:2;grid-row:1}
+#left{grid-column:1;grid-row:2}
+#down{grid-column:2;grid-row:2}
+#right{grid-column:3;grid-row:2}
+</style>
+</head>
+
+<body>
+
+<div id="home">
+  <button id="choose">画像を読み込む</button>
+  <input id="file" type="file" accept="image/*" hidden>
+</div>
+
+<div id="app">
+  <img id="photo">
+  <canvas id="canvas"></canvas>
+
+  <button id="change">画像変更</button>
+
+  <div id="movePad">
+    <button id="up">↑</button>
+    <button id="left">←</button>
+    <button id="down">↓</button>
+    <button id="right">→</button>
+  </div>
+
+  <div id="panel">
+    <div id="toprow">
+      <button id="lock">発射位置を固定</button>
+    </div>
+
+    <div id="bottomrow">
+      <button id="minusAngle">−</button>
+      <div class="value" id="angleText">90.00°</div>
+      <button id="plusAngle">＋</button>
+
+      <button id="minusCount">−</button>
+      <input id="count" type="number" min="0" max="99" value="1">
+      <button id="plusCount">＋</button>
+
+      <button id="toggle">軌道 ON</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const home=document.getElementById('home');
+const app=document.getElementById('app');
+const file=document.getElementById('file');
+const photo=document.getElementById('photo');
+const canvas=document.getElementById('canvas');
+const ctx=canvas.getContext('2d');
+
+const lockBtn=document.getElementById('lock');
+const angleText=document.getElementById('angleText');
+const countInput=document.getElementById('count');
+const toggleBtn=document.getElementById('toggle');
+
+const STEP=0.35;
+
+let angle=Number(localStorage.getItem('guideAngle')??90);
+let count=1;
+let locked=false;
+let trajectoryVisible=false;
+let dragging=false;
+let rotating=false;
+
+let px=0,py=0;
+let imageURL=null;
+
+let lastPointerAngle=0;
+let accumulatedAngle=0;
+let rotationStartAngle=angle;
+
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const rad=d=>d*Math.PI/180;
+
+function bounds(){
+  const d=window.devicePixelRatio||1;
+  const w=canvas.width;
+
+  // iPhone 17の画面比率を基準にする
+  const h=w*(874/402);
+
+  const top=h*.143-25*d+63*d;
+  const bottom=h*.732-124*d+50*d;
+
+  const center=(top+bottom)/2;
+  const height=(bottom-top)*1.5;
+
+  return{
+    l:w*.046,
+    r:w*.953,
+    t:center-height/2,
+    b:center+height/2
+  };
+}
+
+function setAngle(v){
+  let relative=v-90;
+  relative=Math.round(relative/STEP)*STEP;
+
+  angle=((90+relative)%360+360)%360;
+  angle=Math.round(angle*100)/100;
+
+  angleText.textContent=angle.toFixed(2)+'°';
+  localStorage.setItem('guideAngle',String(angle));
+
+  draw();
+}
+
+function setCount(v){
+  count=clamp(Math.floor(v),0,99);
+  countInput.value=count;
+  draw();
+}
+
+function resize(){
+  const d=window.devicePixelRatio||1;
+
+  canvas.width=innerWidth*d;
+  canvas.height=innerHeight*d;
+
+  draw();
+}
+
+function startImage(){
+  file.click();
+}
+
+document.getElementById('choose').onclick=startImage;
+
+document.getElementById('change').onclick=()=>{
+  startImage();
+};
+
+file.addEventListener('change',e=>{
+  const f=e.target.files[0];
+  if(!f)return;
+
+  if(imageURL)URL.revokeObjectURL(imageURL);
+
+  imageURL=URL.createObjectURL(f);
+
+  photo.onload=()=>{
+    home.style.display='none';
+    app.style.display='block';
+
+    locked=false;
+    trajectoryVisible=false;
+    lockBtn.textContent='発射位置を固定';
+
+    resize();
+
+    const b=bounds();
+    px=(b.l+b.r)/2;
+    py=(b.t+b.b)/2;
+
+    draw();
+  };
+
+  photo.onerror=()=>{
+    alert('画像を読み込めませんでした。別の画像を選んでください。');
+  };
+
+  photo.src=imageURL;
+  e.target.value='';
+});
+
+function draw(){
+  if(!canvas.width)return;
+
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  const b=bounds();
+  const d=devicePixelRatio||1;
+
+  // 壁
+  ctx.strokeStyle='rgba(255,255,255,.48)';
+  ctx.lineWidth=1.5*d;
+  ctx.strokeRect(b.l,b.t,b.r-b.l,b.b-b.t);
+
+  // 軌道
+  if(trajectoryVisible&&count>0){
+    drawPath(b);
+  }
+
+  // 発射方向
+  if(locked){
+    const a=rad(angle);
+    const len=42*d;
+
+    const x2=px+Math.cos(a)*len;
+    const y2=py+Math.sin(a)*len;
+
+    ctx.strokeStyle='rgba(255,45,45,.8)';
+    ctx.fillStyle='rgba(255,45,45,.8)';
+    ctx.lineWidth=2*d;
+
+    ctx.beginPath();
+    ctx.moveTo(px,py);
+    ctx.lineTo(x2,y2);
+    ctx.stroke();
+
+    const head=8*d;
+
+    ctx.beginPath();
+    ctx.moveTo(x2,y2);
+    ctx.lineTo(x2-head*Math.cos(a-.55),y2-head*Math.sin(a-.55));
+    ctx.lineTo(x2-head*Math.cos(a+.55),y2-head*Math.sin(a+.55));
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // 青い円
+  const radius=(30.8/1.2)*d;
+
+  ctx.beginPath();
+  ctx.arc(px,py,radius,0,Math.PI*2);
+  ctx.fillStyle='rgba(35,125,255,.42)';
+  ctx.fill();
+
+  ctx.strokeStyle='rgba(255,255,255,.85)';
+  ctx.lineWidth=1.5*d;
+  ctx.stroke();
+
+  // 十字線
+  ctx.strokeStyle='rgba(255,255,255,.85)';
+  ctx.lineWidth=1*d;
+
+  ctx.beginPath();
+  ctx.moveTo(px-20.02*d,py);
+  ctx.lineTo(px+20.02*d,py);
+  ctx.moveTo(px,py-20.02*d);
+  ctx.lineTo(px,py+20.02*d);
+  ctx.stroke();
+
+  angleText.textContent=angle.toFixed(2)+'°';
+  toggleBtn.textContent=trajectoryVisible?'軌道 OFF':'軌道 ON';
+
+  updateMoveButtons();
+}
+
+function drawPath(b){
+  let x=px,y=py;
+
+  let dx=Math.cos(rad(angle));
+  let dy=Math.sin(rad(angle));
+
+  const eps=.0001;
+
+  let hits=0;
+  let guard=0;
+
+  let color='rgba(255,255,255,.8)';
+
+  ctx.lineWidth=2*(devicePixelRatio||1);
+  ctx.lineCap='round';
+  ctx.lineJoin='round';
+
+  while(hits<count&&guard++<300){
+    let tx=Infinity;
+    let ty=Infinity;
+
+    if(dx>eps)tx=(b.r-x)/dx;
+    else if(dx< -eps)tx=(b.l-x)/dx;
+
+    if(dy>eps)ty=(b.b-y)/dy;
+    else if(dy< -eps)ty=(b.t-y)/dy;
+
+    const t=Math.min(tx,ty);
+
+    if(!isFinite(t)||t<0)break;
+
+    const nx=x+dx*t;
+    const ny=y+dy*t;
+
+    ctx.strokeStyle=color;
+
+    ctx.beginPath();
+    ctx.moveTo(x,y);
+    ctx.lineTo(nx,ny);
+    ctx.stroke();
+
+    const hitX=Math.abs(tx-t)<1e-7;
+    const hitY=Math.abs(ty-t)<1e-7;
+
+    x=nx;
+    y=ny;
+
+    hits++;
+    color='rgba(70,255,95,.85)';
+
+    if(hitX)dx=-dx;
+    if(hitY)dy=-dy;
+
+    x+=dx*.01;
+    y+=dy*.01;
+  }
+}
+
+function updatePosition(x,y){
+  const b=bounds();
+
+  px=clamp(x,b.l,b.r);
+  py=clamp(y,b.t,b.b);
+
+  trajectoryVisible=true;
+  draw();
+}
+
+function pointerAngle(e){
+  const d=devicePixelRatio||1;
+
+  return Math.atan2(
+    e.clientY*d-py,
+    e.clientX*d-px
+  )*180/Math.PI;
+}
+
+function angleDifference(current,previous){
+  let diff=current-previous;
+
+  while(diff>180)diff-=360;
+  while(diff< -180)diff+=360;
+
+  return diff;
+}
+
+canvas.addEventListener('pointerdown',e=>{
+  const d=devicePixelRatio||1;
+
+  const x=e.clientX*d;
+  const y=e.clientY*d;
+
+  const distance=Math.hypot(x-px,y-py);
+
+  if(!locked&&distance<=34*d){
+    dragging=true;
+    canvas.setPointerCapture(e.pointerId);
+    updatePosition(x,y);
+
+  }else if(locked){
+    if(distance<25*d)return;
+
+    rotating=true;
+
+    lastPointerAngle=pointerAngle(e);
+    accumulatedAngle=0;
+    rotationStartAngle=angle;
+
+    canvas.setPointerCapture(e.pointerId);
+  }
+});
+
+canvas.addEventListener('pointermove',e=>{
+  if(dragging){
+    const d=devicePixelRatio||1;
+    updatePosition(e.clientX*d,e.clientY*d);
+
+  }else if(rotating){
+    const current=pointerAngle(e);
+    const diff=angleDifference(current,lastPointerAngle);
+
+    accumulatedAngle+=diff;
+    lastPointerAngle=current;
+
+    setAngle(rotationStartAngle+accumulatedAngle);
+  }
+});
+
+function endGesture(){
+  if(dragging){
+    dragging=false;
+    trajectoryVisible=true;
+    draw();
+  }
+
+  rotating=false;
+}
+
+canvas.addEventListener('pointerup',endGesture);
+canvas.addEventListener('pointercancel',endGesture);
+
+function changeAngle(amount){
+  setAngle(angle+amount);
+}
+
+function repeatButton(id,amount){
+  const el=document.getElementById(id);
+
+  let timer=null;
+  let delay=null;
+
+  const stop=()=>{
+    clearTimeout(delay);
+    clearInterval(timer);
+    timer=null;
+    delay=null;
+  };
+
+  el.addEventListener('pointerdown',e=>{
+    e.preventDefault();
+
+    changeAngle(amount);
+
+    delay=setTimeout(()=>{
+      timer=setInterval(()=>{
+        changeAngle(amount);
+      },90);
+    },400);
+  });
+
+  ['pointerup','pointerleave','pointercancel'].forEach(ev=>{
+    el.addEventListener(ev,stop);
+  });
+}
+
+repeatButton('minusAngle',-.35);
+repeatButton('plusAngle',.35);
+
+function repeatCount(id,amount){
+  const el=document.getElementById(id);
+
+  let delay=null;
+  let loop=null;
+
+  const stop=()=>{
+    clearTimeout(delay);
+    clearInterval(loop);
+  };
+
+  el.addEventListener('pointerdown',e=>{
+    e.preventDefault();
+
+    setCount(count+amount);
+
+    delay=setTimeout(()=>{
+      loop=setInterval(()=>{
+        setCount(count+amount);
+      },120);
+    },400);
+  });
+
+  ['pointerup','pointerleave','pointercancel'].forEach(ev=>{
+    el.addEventListener(ev,stop);
+  });
+}
+
+repeatCount('minusCount',-1);
+repeatCount('plusCount',1);
+
+countInput.addEventListener('input',()=>{
+  if(countInput.value==='')return;
+  setCount(Number(countInput.value));
+});
+
+countInput.addEventListener('blur',()=>{
+  setCount(Number(countInput.value)||0);
+});
+
+// 発射位置固定
+lockBtn.onclick=()=>{
+  locked=!locked;
+
+  lockBtn.textContent=locked?'固定解除':'発射位置を固定';
+
+  trajectoryVisible=locked;
+
+  draw();
+};
+
+// 軌道表示切り替え
+toggleBtn.onclick=()=>{
+  trajectoryVisible=!trajectoryVisible;
+  draw();
+};
+
+// 発射位置移動
+function moveMarker(dx,dy){
+  if(locked)return;
+
+  const d=devicePixelRatio||1;
+  updatePosition(px+dx*d,py+dy*d);
+}
+
+function updateMoveButtons(){
+  ['up','down','left','right'].forEach(id=>{
+    document.getElementById(id).disabled=locked;
+  });
+}
+
+function repeatMove(id,dx,dy){
+  const el=document.getElementById(id);
+
+  let delay=null;
+  let loop=null;
+
+  const stop=()=>{
+    clearTimeout(delay);
+    clearInterval(loop);
+  };
+
+  el.addEventListener('pointerdown',e=>{
+    e.preventDefault();
+
+    if(locked)return;
+
+    moveMarker(dx,dy);
+
+    delay=setTimeout(()=>{
+      loop=setInterval(()=>{
+        moveMarker(dx,dy);
+      },70);
+    },350);
+  });
+
+  ['pointerup','pointerleave','pointercancel'].forEach(ev=>{
+    el.addEventListener(ev,stop);
+  });
+}
+
+repeatMove('up',0,-5);
+repeatMove('down',0,5);
+repeatMove('left',-5,0);
+repeatMove('right',5,0);
+
+window.addEventListener('resize',resize);
+
+setAngle(angle);
+updateMoveButtons();
+</script>
+
+</body>
+</html>
